@@ -133,4 +133,8 @@ class OfflineLLM:
         concepts = payload["concepts"]
         bullets = "\n".join(f"- **{c['name']}** (p. {', '.join(map(str, c['pages']))}): {c['summary']}" for c in concepts)
         names = ", ".join(c["name"] for c in concepts)
-        return {"summary_markdown": f"This review covers {names}.\n\n{bullets}"}
+        cards = [
+            {"concept_id": c.get("id", ""), "one_line": c["summary"], "formula": "", "common_mistake": ""}
+            for c in concepts
+        ]
+        return {"summary_markdown": f"This review covers {names}.\n\n{bullets}", "cards": cards}

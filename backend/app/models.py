@@ -44,6 +44,8 @@ class Lecture(BaseModel):
     overview: str = ""  # Markdown summary of the whole lecture (unused by the UI since Nov 12)
     bookmarks: list["Bookmark"] = Field(default_factory=list)  # the student's saved questions
     timings: dict[str, float] = Field(default_factory=dict)  # seconds per pipeline stage
+    # where processing is, for the progress screen: parse -> extract -> render -> done
+    stage: Literal["parse", "extract", "render", "done"] = "parse"
 
     def concept(self, concept_id: str) -> Concept:
         for c in self.concepts:
@@ -110,12 +112,22 @@ class ChatMessage(BaseModel):
     time: str = Field(default_factory=now_iso)
 
 
+class ConceptCard(BaseModel):
+    """One concept on the review page: the idea, its key formula and the classic mistake."""
+
+    concept_id: str
+    one_line: str  # the essential idea; may use **bold** and "p. N" page references
+    formula: str = ""  # plain-text / Unicode math, e.g. "ŷ = w₁x + w₀"; empty when the slides have none
+    common_mistake: str = ""  # empty when the slides give nothing to go on
+
+
 class Session(BaseModel):
     id: str
     lecture_id: str
     created_at: str = Field(default_factory=now_iso)
     targets: list[str] = Field(default_factory=list)  # selected concept ids; empty = whole lecture
     scope_summary: str = ""  # tutor's summary of the selected concepts, shown before the quiz
+    scope_cards: list[ConceptCard] = Field(default_factory=list)  # the review page, one card per concept
     preferences: Preferences = Field(default_factory=Preferences)
     chat: list[ChatMessage] = Field(default_factory=list)
     p: dict[str, float] = Field(default_factory=dict)  # tested concepts only
@@ -170,6 +182,9 @@ class ConceptsResponse(BaseModel):
     title: str = ""
     page_count: int = 0
     overview: str = ""  # Markdown, empty until status == "ready"
+    stage: str = "parse"  # processing progress: parse -> extract -> render -> done
+    timings: dict[str, float] = Field(default_factory=dict)  # seconds per finished stage
+    content_pages: int = 0  # slides with readable text (the rest are title / blank pages)
 
 
 class SessionRequest(BaseModel):
@@ -190,6 +205,7 @@ class SessionState(BaseModel):
     lecture_id: str
     concept_ids: list[str]
     scope_summary: str
+    scope_cards: list[ConceptCard] = Field(default_factory=list)
     preferences: Preferences
     chat: list[ChatMessage]
     current_question: Question | None
@@ -268,10 +284,28 @@ class AnswerRequest(BaseModel):
     answer: str = Field(min_length=1, max_length=4000)
 
 
+class RootCauseFocus(BaseModel):
+    """What the root-cause card shows after a wrong answer.
+
+    status "checking": the agent suspects `root` (a prerequisite) and tests it next.
+    status "found": `root` is the gap (prerequisites check out); it is being re-taught.
+    path runs root -> ... -> symptom along prerequisite links; context = root's own prerequisites.
+    """
+
+    status: Literal["checking", "found"]
+    root: str
+    symptom: str
+    path: list[str]
+    context: list[str] = Field(default_factory=list)
+
+
 class AnswerResponse(BaseModel):
     correct: bool
     concept_id: str
     feedback: str
+    correct_option: str | None = None  # multiple choice: the right option letter, so the UI can colour it
+    model_answer: str | None = None  # short answer: the reference answer, shown after grading
+    focus: RootCauseFocus | None = None  # the root-cause card on the quiz page (wrong answers only)
     citation: Citation | None = None
     mastery: list[Mastery]
     next_action: NextAction
@@ -293,3 +327,63 @@ class NotesResponse(BaseModel):
     summary_markdown: str
     weak_concepts: list[str]
     flashcards: list[Flashcard]
+
+
+# ---------- session summary (the screen after "End" / the last question) ----------
+
+
+class SummaryConcept(BaseModel):
+    concept_id: str
+    name: str
+    pages: list[int]
+    p_before: float  # BKT estimate when the session started (the prior: sessions start fresh)
+    p_after: float | None  # None = never tested in this session
+    label: MasteryLabel
+    in_scope: bool  # True = the student picked it; False = the tutor tested it as a prerequisite
+
+
+class SummaryRootCause(BaseModel):
+    symptom: str  # concept the student got wrong first
+    root: str  # the prerequisite (or the concept itself) the agent traced the mistake to
+    path: list[str] = Field(default_factory=list)  # root -> ... -> symptom
+    context: list[str] = Field(default_factory=list)  # root's prerequisites tested this session
+    hidden: bool  # root != symptom: the gap was somewhere the student did not look
+    fixed: bool  # root is mastered by the end of the session
+    explanation: str = ""
+    pages: list[int] = Field(default_factory=list)
+
+
+class SummaryNote(BaseModel):
+    concept_id: str
+    text: str  # may contain **bold**
+    page: int
+
+
+class SummaryMistake(BaseModel):
+    number: int  # 1 = the first question of the session
+    question_id: str
+    concept_id: str
+    type: QuestionType
+    prompt: str
+    your_answer: str
+    correct_answer: str
+    explanation: str = ""
+    page: int | None = None
+    root_of: str | None = None  # this concept was the root cause behind that concept
+    traced_to: str | None = None  # this mistake was traced back to that concept
+
+
+class SessionSummary(BaseModel):
+    session_id: str
+    lecture_id: str
+    lecture_title: str
+    done: bool
+    answered: int
+    correct: int
+    seconds: int  # session start to the last thing the agent did
+    mastered: int  # selected concepts mastered
+    scope_total: int
+    concepts: list[SummaryConcept]
+    root_causes: list[SummaryRootCause]
+    notes: list[SummaryNote]
+    mistakes: list[SummaryMistake] = Field(default_factory=list)

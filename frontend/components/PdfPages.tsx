@@ -4,7 +4,7 @@
 // (GET /api/lectures/{id}/pages/{page}/image). If the image is missing (mock mode, or an
 // older lecture processed before images were kept) the page is drawn from its text layer.
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { pageImageUrl } from "@/lib/api";
 import type { LecturePage } from "@/lib/types";
 
@@ -14,9 +14,31 @@ interface Props {
   highlight?: Set<string>; // concept ids: pages teaching them get their names highlighted
   nameOf: (conceptId: string) => string;
   loading?: boolean;
+  // scroll to this page (seq changes on every click, so the same page can be focused again)
+  focus?: { page: number; seq: number } | null;
 }
 
-export default function PdfPages({ lectureId, pages, highlight, nameOf, loading }: Props) {
+export default function PdfPages({ lectureId, pages, highlight, nameOf, loading, focus }: Props) {
+  const stackRef = useRef<HTMLDivElement>(null);
+  const [flash, setFlash] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!focus || loading) return;
+    const align = () => {
+      const stack = stackRef.current;
+      const el = stack?.querySelector<HTMLElement>(`[data-page="${focus.page}"]`);
+      if (!stack || !el) return;
+      const pane = (stack.closest(".pdf-pane") as HTMLElement | null) ?? stack;
+      const top = el.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop - 8;
+      pane.scrollTo({ top, behavior: "smooth" });
+    };
+    // slide images above the target load lazily and shift it down: align again once they settle
+    const timers = [0, 350, 900].map((ms) => window.setTimeout(align, ms));
+    setFlash(focus.page);
+    const off = window.setTimeout(() => setFlash(null), 1800);
+    return () => [...timers, off].forEach((t) => window.clearTimeout(t));
+  }, [focus, loading, pages]);
+
   if (loading) {
     return (
       <p className="status">
@@ -27,11 +49,11 @@ export default function PdfPages({ lectureId, pages, highlight, nameOf, loading 
   if (pages.length === 0) return <p className="muted">No pages to show.</p>;
 
   return (
-    <div className="pdf-stack">
+    <div className="pdf-stack" ref={stackRef}>
       {pages.map((p) => {
         const hit = !!highlight && p.concept_ids.some((id) => highlight.has(id));
         return (
-          <article key={p.page} className={`pdf-sheet image ${hit ? "hit" : ""}`}>
+          <article key={p.page} data-page={p.page} className={`pdf-sheet image ${hit ? "hit" : ""} ${flash === p.page ? "flash" : ""}`}>
             <div className="pdf-sheet-head">
               <span>Page {p.page}</span>
               {p.concept_ids.length > 0 && (

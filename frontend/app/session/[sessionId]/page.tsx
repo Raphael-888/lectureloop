@@ -1,20 +1,44 @@
 "use client";
 
-// Page 3: the review page for the selected concepts. Title "A & B", the AI summary top left,
-// the tutor chat below it, the slides fanned out on the right (click to open them as the PDF
-// pages in a split view), and "Start quiz" in the dock at the bottom.
+// Page 3: "Before the quiz". One section per selected concept (prerequisites first): the key idea,
+// the formula, the mistake students make most, and what it builds on. The slides stay folded on the
+// right (click to open them as PDF pages beside the concepts). The tutor input sits underneath.
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
-import Markdown from "@/components/Markdown";
+import AskBar from "@/components/AskBar";
+import { pagesLabel } from "@/components/ConceptMap";
 import PdfFan from "@/components/PdfFan";
 import PdfPages from "@/components/PdfPages";
+import RichText from "@/components/RichText";
 import SplitPane from "@/components/SplitPane";
-import StepBar from "@/components/StepBar";
-import TutorChat from "@/components/TutorChat";
 import * as api from "@/lib/api";
-import type { Concept, LecturePage, SessionState } from "@/lib/types";
+import type { Concept, ConceptCard, LecturePage, SessionState } from "@/lib/types";
+
+const SUGGESTIONS = ["Explain this more simply", "Give me an example", "What do students get wrong here?"];
+const WORDS = ["Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"];
+
+/** Selected concepts ordered prerequisites-first (depth in the whole lecture's graph, then first slide). */
+function byPrerequisite(ids: string[], concepts: Concept[]): string[] {
+  const byId = new Map(concepts.map((c) => [c.id, c]));
+  const depth = new Map<string, number>();
+  const visit = (id: string): number => {
+    if (depth.has(id)) return depth.get(id)!;
+    depth.set(id, 0);
+    const parents = byId.get(id)?.prerequisites ?? [];
+    const d = parents.length ? 1 + Math.max(...parents.map(visit)) : 0;
+    depth.set(id, d);
+    return d;
+  };
+  const first = (id: string) => Math.min(...(byId.get(id)?.pages ?? [Infinity]));
+  return [...ids].sort((a, b) => visit(a) - visit(b) || first(a) - first(b));
+}
+
+function joinNames(names: string[]) {
+  if (names.length <= 1) return names;
+  return names.flatMap((n, i) => (i === 0 ? [n] : [i === names.length - 1 ? " and " : ", ", n]));
+}
 
 export default function ReviewPage() {
   const { sessionId } = useParams<{ sessionId: string }>();
@@ -26,10 +50,8 @@ export default function ReviewPage() {
   const [showPdf, setShowPdf] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const nameOf = useMemo(() => {
-    const names = new Map(concepts.map((c) => [c.id, c.name]));
-    return (id: string) => names.get(id) ?? id;
-  }, [concepts]);
+  const byId = useMemo(() => new Map(concepts.map((c) => [c.id, c])), [concepts]);
+  const nameOf = (id: string) => byId.get(id)?.name ?? id;
 
   useEffect(() => {
     let cancelled = false;
@@ -49,7 +71,7 @@ export default function ReviewPage() {
     };
   }, [sessionId]);
 
-  // load the slides up front: the fan on the right shows the first three
+  // load the slides up front: the folded stack on the right shows the first three
   useEffect(() => {
     if (pages !== null || !state) return;
     api
@@ -81,63 +103,108 @@ export default function ReviewPage() {
     }
   }
 
-  if (error && !state) return <p className="error narrow">{error}</p>;
-  if (!state) {
+  if (error && !state) return <p className="x-error x-narrow">{error}</p>;
+  if (!state || concepts.length === 0) {
     return (
-      <p className="status narrow">
+      <p className="x-loading">
         <span className="spinner" /> Preparing your review…
       </p>
     );
   }
 
-  const title = state.concept_ids.map(nameOf).join(" & ");
-
-  const summary = (
-    <section className="card review-summary">
-      <div className="eyebrow">✦ AI summary</div>
-      <Markdown>{state.scope_summary}</Markdown>
-    </section>
+  const ordered = byPrerequisite(
+    state.concept_ids.filter((id) => byId.has(id)),
+    concepts,
   );
-  const chat = (
-    <div className="review-chat">
-      <TutorChat
-        title="Ask before you start"
-        intro="Anything unclear? Ask me here. When you're ready, start the quiz and I'll test exactly these concepts."
-        messages={state.chat}
-        onSend={send}
-        placeholder="e.g. why is the cost a convex bowl?"
-      />
+  const cardOf = new Map((state.scope_cards ?? []).map((c) => [c.concept_id, c]));
+  const card = (id: string): ConceptCard => cardOf.get(id) ?? { concept_id: id, one_line: byId.get(id)?.summary || nameOf(id) };
+  const n = ordered.length;
+  const questions = 3 * n; // rough: BKT needs 2 right answers per concept, more after a mistake
+  const minutes = Math.max(1, Math.round(questions * 0.8));
+
+  const left = (
+    <div className="rv-left">
+      <div className="rv-card">
+        {ordered.map((id, i) => {
+          const c = byId.get(id)!;
+          const k = card(id);
+          const formulas = (k.formula ?? "").split(/\s{3,}/).filter((f) => f.trim());
+          const builds = c.prerequisites.filter((p) => byId.has(p));
+          return (
+            <section key={id} className="rv-concept">
+              <div className="rv-num" aria-hidden="true">
+                {String(i + 1).padStart(2, "0")}
+              </div>
+              <div className="rv-body">
+                <h2>{c.name}</h2>
+                <div className="x-pages">{pagesLabel(c.pages)}</div>
+                <p className="rv-idea">
+                  <RichText text={k.one_line} />
+                </p>
+                {formulas.length > 0 && (
+                  <div className="rv-formula">
+                    <span className="rv-key">Formula</span>
+                    <span className="rv-math">
+                      {formulas.map((f, j) => (
+                        <span key={j}>{f.trim()}</span>
+                      ))}
+                    </span>
+                  </div>
+                )}
+                {k.common_mistake && (
+                  <div className="rv-mistake">
+                    <span className="rv-bang" aria-hidden="true">
+                      !
+                    </span>
+                    <div>
+                      <div className="rv-key">Common mistake</div>
+                      <p>
+                        <RichText text={k.common_mistake} />
+                      </p>
+                    </div>
+                  </div>
+                )}
+                <p className="rv-builds">
+                  {builds.length === 0 ? (
+                    "A starting concept — it doesn't build on anything else in this lecture."
+                  ) : (
+                    <>
+                      Builds on{" "}
+                      {joinNames(builds.map(nameOf)).map((part, j) => (j % 2 === 0 ? <b key={j}>{part}</b> : <span key={j}>{part}</span>))}{" "}
+                      — the tutor checks {builds.length === 1 ? "it" : "them"} first if you slip.
+                    </>
+                  )}
+                </p>
+              </div>
+            </section>
+          );
+        })}
+      </div>
+      <AskBar messages={state.chat} onSend={send} suggestions={SUGGESTIONS} />
     </div>
   );
 
   return (
-    <div className="page wide">
-      <div className="page-head">
-        <div>
-          <Link href={`/lecture/${encodeURIComponent(state.lecture_id)}`} className="backlink">
-            ← All concepts
-          </Link>
-          <h1>{title}</h1>
-        </div>
-        <StepBar current={3} />
-      </div>
+    <div className="rv-page">
+      <Link href={`/lecture/${encodeURIComponent(state.lecture_id)}`} className="x-back">
+        ← All concepts
+      </Link>
+      <h1 className="x-h1">Before the quiz</h1>
+      <p className="x-lead">
+        {WORDS[n] ?? n} concept{n === 1 ? "" : "s"}, each with its key idea and the mistake students make most.
+      </p>
 
-      {error && <p className="error">{error}</p>}
+      {error && <p className="x-error">{error}</p>}
 
       {showPdf ? (
         <SplitPane
-          initial={52}
-          left={
-            <div className="review-left">
-              {summary}
-              {chat}
-            </div>
-          }
+          initial={56}
+          left={left}
           right={
             <section className="card pdf-pane">
               <div className="card-head">
                 <div>
-                  <h3>Slides for {state.concept_ids.length === 1 ? "this concept" : "these concepts"}</h3>
+                  <h3>Slides for {n === 1 ? "this concept" : "these concepts"}</h3>
                   <span className="muted">{pages ? `${pages.length} pages` : ""}</span>
                 </div>
                 <button type="button" className="btn tiny" onClick={() => setShowPdf(false)}>
@@ -155,22 +222,29 @@ export default function ReviewPage() {
           }
         />
       ) : (
-        <div className="review-grid">
-          <div className="review-left">
-            {summary}
-            {chat}
-          </div>
-          <div className="review-b">
-            <PdfFan lectureId={state.lecture_id} pages={pages} conceptCount={state.concept_ids.length} onOpen={() => setShowPdf(true)} />
-          </div>
+        <div className="rv-grid">
+          {left}
+          <aside className="rv-side">
+            <div className="rv-side-head">
+              <span className="x-eyebrow">Slides</span>
+              <span className="muted">{pages ? `${pages.length} pages` : ""}</span>
+            </div>
+            <PdfFan lectureId={state.lecture_id} pages={pages} conceptCount={n} onOpen={() => setShowPdf(true)} />
+          </aside>
         </div>
       )}
 
-      <div className="cta-row sticky-cta">
-        <span className="muted">
-          {state.done ? "You already finished a quiz on this. Start another or go back." : "Ready?"}
+      <div className="x-dock">
+        <span className="x-dock-text">
+          {state.done ? (
+            <span className="muted">You already finished a quiz on this.</span>
+          ) : (
+            <>
+              <strong>About {questions} questions</strong> <span className="muted">· ~{minutes} min</span>
+            </>
+          )}
         </span>
-        <button type="button" className="btn primary big" disabled={starting} onClick={startQuiz}>
+        <button type="button" className="x-btn yellow" disabled={starting} onClick={startQuiz}>
           {starting ? "Preparing…" : state.done ? "Quiz again →" : "Start quiz →"}
         </button>
       </div>

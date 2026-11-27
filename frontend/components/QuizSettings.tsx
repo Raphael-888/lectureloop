@@ -12,7 +12,7 @@ interface Props {
 }
 
 const TYPES: { key: QuestionType | "agent"; label: string }[] = [
-  { key: "agent", label: "Let the tutor decide" },
+  { key: "agent", label: "Adaptive (the tutor decides)" },
   { key: "multiple_choice", label: "Multiple choice" },
   { key: "short_answer", label: "Short answer" },
 ];
@@ -45,13 +45,14 @@ export default function QuizSettings({ prefs, onChange }: Props) {
     }
   }
 
-  const typeLabel = TYPES.find((t) => t.key === (prefs.question_type ?? "agent"))!.label;
+  const SHORT = { agent: "Adaptive", multiple_choice: "Multiple choice", short_answer: "Short answer" } as const;
+  const typeLabel = SHORT[prefs.question_type ?? "agent"];
   const levelLabel = LEVELS.find((l) => l.key === prefs.difficulty)!.label;
 
   return (
     <div className="menu" ref={ref}>
-      <button type="button" className="btn" onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-haspopup="menu">
-        ⚙ {typeLabel} · {levelLabel} ▾
+      <button type="button" className="qz-link" onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-haspopup="menu">
+        {typeLabel} · {levelLabel} ▾
       </button>
       {open && (
         <div className="menu-panel" role="menu">

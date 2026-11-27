@@ -49,6 +49,9 @@ export interface ConceptsResponse {
   page_count?: number;
   overview?: string; // Markdown, empty until ready
   concepts: Concept[];
+  stage?: "parse" | "extract" | "render" | "done"; // processing progress
+  timings?: Record<string, number>; // seconds per finished stage: parse_s, extract_s, render_s
+  content_pages?: number; // slides with readable text
 }
 
 export interface LecturePage {
@@ -82,11 +85,21 @@ export interface ChatMessage {
   time?: string;
 }
 
+// One concept on the review page (docs/api-contract.md, 3b). Text may contain **bold** and
+// "p. N" / "pp. N–M" page references, which the page turns into links to the slides.
+export interface ConceptCard {
+  concept_id: string;
+  one_line: string;
+  formula?: string; // plain Unicode math; empty when the slides have none
+  common_mistake?: string;
+}
+
 export interface SessionState {
   session_id: string;
   lecture_id: string;
   concept_ids: string[];
   scope_summary: string; // Markdown
+  scope_cards?: ConceptCard[]; // one per concept; missing on sessions created before Nov 26
   preferences: Preferences;
   chat: ChatMessage[];
   current_question: Question | null;
@@ -108,10 +121,22 @@ export interface Citation {
 
 export type NextAction = "next_question" | "explain" | "test_prerequisite" | "done";
 
+// The root-cause card after a wrong answer (docs/api-contract.md, 4).
+export interface RootCauseFocus {
+  status: "checking" | "found"; // checking = the prerequisite is tested next; found = the gap, being re-taught
+  root: string;
+  symptom: string;
+  path: string[]; // root -> ... -> symptom
+  context: string[]; // root's own prerequisites that were tested
+}
+
 export interface AnswerResponse {
   correct: boolean;
   concept_id: string;
   feedback: string;
+  correct_option?: string | null; // multiple choice: the right letter, for colouring the options
+  model_answer?: string | null; // short answer: the reference answer
+  focus?: RootCauseFocus | null;
   citation?: Citation | null;
   mastery: Mastery[];
   next_action: NextAction;
@@ -161,4 +186,62 @@ export interface PreferencesUpdate {
   question_type?: QuestionType;
   difficulty?: Difficulty;
   clear_question_type?: boolean;
+}
+
+// GET /api/sessions/{id}/summary: the screen after "End" or the last question.
+export interface SummaryConcept {
+  concept_id: string;
+  name: string;
+  pages: number[];
+  p_before: number;
+  p_after: number | null; // null = not tested this session
+  label: MasteryLabel;
+  in_scope: boolean; // false = the tutor tested it as a prerequisite
+}
+
+export interface SummaryRootCause {
+  symptom: string;
+  root: string;
+  hidden: boolean; // the gap was in a different concept from the one answered wrong
+  fixed: boolean;
+  path: string[]; // root -> ... -> symptom
+  context: string[];
+  explanation: string;
+  pages: number[];
+}
+
+export interface SummaryNote {
+  concept_id: string;
+  text: string;
+  page: number;
+}
+
+export interface SummaryMistake {
+  number: number; // question number in the session
+  question_id: string;
+  concept_id: string;
+  type: QuestionType;
+  prompt: string;
+  your_answer: string;
+  correct_answer: string;
+  explanation?: string;
+  page?: number | null;
+  root_of?: string | null; // this concept was the root cause behind that one
+  traced_to?: string | null; // this mistake was traced back to that concept
+}
+
+export interface SessionSummary {
+  session_id: string;
+  lecture_id: string;
+  lecture_title: string;
+  done: boolean;
+  answered: number;
+  correct: number;
+  seconds: number;
+  mastered: number;
+  scope_total: number;
+  concepts: SummaryConcept[];
+  root_causes: SummaryRootCause[];
+  notes: SummaryNote[];
+  mistakes: SummaryMistake[];
 }

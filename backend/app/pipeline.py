@@ -52,6 +52,8 @@ def _build(lecture: Lecture, pdf_path: Path, settings: Settings, llm: LLM, store
     if not content:
         raise LectureRejected("No readable text found. Scanned or image-only slides are not supported yet.")
     lecture.timings["parse_s"] = round(time.perf_counter() - started, 2)
+    lecture.stage = "extract"
+    store.save_lecture(lecture)  # the progress screen shows "Parsed N slides" now
 
     started = time.perf_counter()
     try:
@@ -72,12 +74,16 @@ def process_lecture(
     try:
         llm = llm or get_llm()
         _build(lecture, pdf_path, settings, llm, store)
-        lecture.status = "ready"
+        lecture.stage = "render"
+        store.save_lecture(lecture)  # "Found N concepts", "Linked N prerequisites"
+        render_started = time.perf_counter()
         try:
             # keep a picture of each slide for the review page; the PDF itself is still deleted below
             render_page_images(pdf_path, page_image_dir(settings, lecture.id), max_pages=settings.max_pages)
         except Exception:
             log.warning("lecture %s: could not render page images; the text view is used instead", lecture_id)
+        lecture.timings["render_s"] = round(time.perf_counter() - render_started, 2)
+        lecture.status, lecture.stage = "ready", "done"
     except LectureRejected as e:
         lecture.status, lecture.error = "failed", str(e)
     except LLMError as e:

@@ -1,14 +1,12 @@
 "use client";
 
-// Page 2: the main page, a spatial canvas. The lecture's concepts "explode" over the page, coloured by how well
-// the student knows each one. Click the ones to review, confirm, and a session starts.
+// Page 2: the concept map. Concepts in columns by prerequisite depth, coloured by how well the
+// student knows each one. Pick the shaky ones and start a review; saved questions are one click away.
 
-import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import BookmarksDrawer from "@/components/BookmarksDrawer";
-import ConceptCloud, { CloudLegend } from "@/components/ConceptCloud";
-import StepBar from "@/components/StepBar";
+import ConceptMap, { MapLegend } from "@/components/ConceptMap";
 import * as api from "@/lib/api";
 import { useLecture } from "@/lib/useLecture";
 import type { BookmarkItem, Mastery } from "@/lib/types";
@@ -16,10 +14,9 @@ import type { BookmarkItem, Mastery } from "@/lib/types";
 export default function ConceptsPage() {
   const { lectureId } = useParams<{ lectureId: string }>();
   const router = useRouter();
-  const { lecture, concepts, nameOf, error: lectureError } = useLecture(lectureId);
+  const { lecture, concepts, error: lectureError } = useLecture(lectureId);
 
   const [mastery, setMastery] = useState<Record<string, Mastery>>({});
-  const [sessionsSoFar, setSessionsSoFar] = useState(0);
   const [selected, setSelected] = useState<string[]>([]);
   const [starting, setStarting] = useState(false);
   const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
@@ -30,7 +27,6 @@ export default function ConceptsPage() {
     try {
       const [m, b] = await Promise.all([api.getLectureMastery(lectureId), api.getBookmarks(lectureId)]);
       setMastery(Object.fromEntries(m.mastery.map((x) => [x.concept_id, x])));
-      setSessionsSoFar(m.sessions);
       setBookmarks(b.items);
     } catch (e) {
       setError(api.errorMessage(e));
@@ -67,73 +63,52 @@ export default function ConceptsPage() {
     }
   }
 
-  if (lectureError) return <p className="error narrow">{lectureError}</p>;
+  if (lectureError) return <p className="x-error x-narrow">{lectureError}</p>;
   if (!lecture) {
     return (
-      <p className="status narrow">
-        <span className="spinner" /> Reading the slides and mapping concepts…
+      <p className="x-loading">
+        <span className="spinner" /> Loading the concept map…
       </p>
     );
   }
 
-  const counts = { mastered: 0, confused: 0, not_mastered: 0, untested: 0 };
-  for (const c of concepts) counts[mastery[c.id]?.label ?? "untested"] += 1;
+  const n = selected.length;
 
   return (
-    <div className="board">
-      <div className="board-head">
+    <div className="cm-page">
+      <div className="cm-head">
         <div>
-          <div className="eyebrow">{lecture.page_count ?? "?"} slides · {concepts.length} concepts</div>
-          <h1>{lecture.title || "Your lecture"}</h1>
-          <span className="board-sub">
-            {sessionsSoFar === 0
-              ? "Pick one sheet for a focused drill, several for a mixed review. Sticky notes appear as you quiz yourself."
-              : `${counts.mastered} mastered · ${counts.confused} getting there · ${counts.not_mastered} need work · ${counts.untested} not reviewed`}
-          </span>
+          <div className="x-eyebrow">
+            {lecture.page_count ?? 0} slides · {concepts.length} concepts
+          </div>
+          <h1 className="x-h1">{lecture.title || "Your lecture"}</h1>
+          <p className="x-lead">Pick the concepts you&apos;re unsure about. Arrows show what each one builds on.</p>
         </div>
-        <div className="board-tools">
-          <StepBar current={2} />
-          <CloudLegend />
-        </div>
+        <MapLegend />
       </div>
 
-      {error && <p className="error">{error}</p>}
+      {error && <p className="x-error">{error}</p>}
 
-      <ConceptCloud
-        concepts={concepts}
-        mastery={mastery}
-        selected={new Set(selected)}
-        onToggle={toggle}
-        disabled={starting}
-        animate={sessionsSoFar === 0}
-      />
+      <ConceptMap concepts={concepts} mastery={mastery} selected={new Set(selected)} onToggle={toggle} disabled={starting} />
 
-      <div className="dock" role="toolbar" aria-label="Concept actions">
-        {selected.length === 0 ? (
+      <div className="x-dock" role="toolbar" aria-label="Concept actions">
+        {n === 0 ? (
           <>
-            <span className="dock-hint">Click the concepts you want to review</span>
-            <span className="dock-sep" aria-hidden="true" />
-            <button type="button" className="dock-btn" onClick={() => setDrawer(true)} title="Saved questions">
-              ★<span>Saved{bookmarks.length ? ` (${bookmarks.length})` : ""}</span>
+            <span className="x-dock-text muted">Click the concepts you&apos;re unsure about</span>
+            <button type="button" className="x-dock-ghost" onClick={() => setDrawer(true)}>
+              ★ Saved{bookmarks.length ? ` (${bookmarks.length})` : ""}
             </button>
-            <Link href="/" className="dock-btn" title="Upload another lecture">
-              ＋<span>New lecture</span>
-            </Link>
           </>
         ) : (
           <>
-            <span className="dock-text">
-              <strong>
-                Review {selected.length} concept{selected.length === 1 ? "" : "s"}
-              </strong>
-              <span>{selected.map(nameOf).join(" · ")}</span>
+            <span className="x-dock-text">
+              <strong>{n} selected</strong> <span className="muted">· prerequisites are checked too</span>
             </span>
-            <span className="dock-sep" aria-hidden="true" />
-            <button type="button" className="dock-btn" disabled={starting} onClick={() => setSelected([])}>
+            <button type="button" className="x-dock-ghost" disabled={starting} onClick={() => setSelected([])}>
               Clear
             </button>
-            <button type="button" className="dock-btn go" disabled={starting} onClick={() => confirm(selected)}>
-              {starting ? "Preparing…" : "Confirm →"}
+            <button type="button" className="x-btn yellow" disabled={starting} onClick={() => confirm(selected)}>
+              {starting ? "Preparing…" : `Review ${n} concept${n === 1 ? "" : "s"} →`}
             </button>
           </>
         )}

@@ -4,7 +4,7 @@
 // stays readable in the demo. Page numbers match the slides in public/mock-pages/.
 // Questions, explanations and quotes are hand-written placeholders.
 
-import type { Concept, QuestionType } from "../types";
+import type { Concept, ConceptCard, QuestionType } from "../types";
 
 export const MOCK_LECTURE_TITLE = "Regression, risk & loss (LectureLoop demo)";
 export const MOCK_PAGE_COUNT = 36;
@@ -414,3 +414,57 @@ export const MOCK_PAGES: MockPage[] = Array.from({ length: MOCK_PAGE_COUNT }, (_
   const body = owner?.summary ?? "Context slide: motivation, examples and transitions between topics.";
   return { page, title, text: `${title}\n${body}` };
 });
+
+// Review-page cards for the demo lecture (what the backend's summarize step returns as scope_cards).
+export const MOCK_CARDS: Record<string, Omit<ConceptCard, "concept_id">> = {
+  loss_function_and_metric: {
+    one_line: "A **loss** scores one prediction and is what training minimizes; a **metric** judges the finished model (p. 4).",
+    formula: "",
+    common_mistake: "Assuming the training loss must also be the evaluation metric. They can **differ**: the metric reflects what you care about.",
+  },
+  expected_risk: {
+    one_line: "The **average loss** a model would have over the whole data-generating distribution (p. 5).",
+    formula: "R(f) = E₍ₓ,ₜ₎ [ L(f(x), t) ]",
+    common_mistake: "Thinking expected risk can be computed from the data. The distribution is **unknown**, so it can only be estimated (p. 7).",
+  },
+  empirical_risk: {
+    one_line: "The average loss over the **training set**, a computable stand-in for expected risk (pp. 6–7).",
+    formula: "R̂(f) = (1/N) Σᵢ L(f(xᵢ), tᵢ)",
+    common_mistake: "Treating low empirical risk as proof of a good model. It is only an **estimate** of expected risk.",
+  },
+  squared_vs_absolute_loss: {
+    one_line: "**Squared** loss grows quadratically with the error; **absolute** loss grows linearly (p. 8).",
+    formula: "L₂ = (y − t)²    L₁ = |y − t|",
+    common_mistake: "Believing both react the same to outliers. Squared loss is pulled **much harder** by a large error.",
+  },
+  linear_regression_1d: {
+    one_line: "Predict a target with a straight line through the data; a **residual** is how far each target sits from that line.",
+    formula: "ŷ = w₁x + w₀    rᵢ = tᵢ − ŷᵢ",
+    common_mistake: "Measuring residuals perpendicular to the line. They are **vertical** gaps, measured along the target axis (p. 13).",
+  },
+  regression_cost_function: {
+    one_line: "Training means finding the weights that make the **average squared residual** as small as possible (p. 10).",
+    formula: "J(w₁, w₀) = (1/N) Σᵢ (w₁xᵢ + w₀ − tᵢ)²",
+    common_mistake: "Thinking J is a function of x. Once the data is fixed, J depends only on the **weights**.",
+  },
+  cost_surface_convexity: {
+    one_line: "Plotted over the weights (w₁, w₀), the squared-loss cost is a single **convex bowl**, so the lowest point you find is the lowest point there is.",
+    formula: "J(w₁, w₀) = (1/N) Σᵢ (w₁xᵢ + w₀ − tᵢ)²",
+    common_mistake: "Reading each point on the surface as a data point. Each point is **one candidate line**, and its height is that line's cost (p. 12).",
+  },
+  gradient_descent: {
+    one_line: "Repeatedly step the weights **against the gradient** of the cost, scaled by a learning rate (p. 17).",
+    formula: "w ← w − α ∇J(w)",
+    common_mistake: "Picking the learning rate as large as possible. Too large an α **overshoots** and can diverge (p. 19).",
+  },
+  multivariate_regression: {
+    one_line: "Stack the inputs into a matrix and append a **column of ones**, so the bias joins the weight vector (p. 20).",
+    formula: "y = Xw    X = [x | 1]",
+    common_mistake: "Forgetting the column of ones. Without it the model has **no intercept** w₀.",
+  },
+  normal_equation: {
+    one_line: "Setting the gradient of the cost to zero gives the weights in **closed form**, with no iterations (p. 21).",
+    formula: "w* = (XᵀX)⁻¹ Xᵀt",
+    common_mistake: "Assuming it always works. It needs XᵀX to be **invertible**, and gets slow when there are many features (p. 22).",
+  },
+};

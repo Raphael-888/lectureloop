@@ -184,3 +184,96 @@ def test_starred_question_is_asked_first_next_time(store):
     lecture.bookmarks.append(Bookmark(question_id=bank[-1].id, session_id=session.id))
     _, _, q_starred = start(store, lecture, ["merge_sort"])
     assert q_starred.id == bank[-1].id
+
+
+# ---------- review cards (one per selected concept) ----------
+
+
+def test_scope_cards_one_per_concept_in_order(store):
+    from app.agent.summarize import summarize_scope
+
+    lecture = make_lecture()
+    scope = [c for c in lecture.concepts if c.id in {"merge_sort", "insertion_sort"}]
+    text, cards = summarize_scope(Asker(OfflineLLM(), store, "s_cards"), lecture, scope)
+    assert text
+    assert [c.concept_id for c in cards] == [c.id for c in scope]
+    assert all(c.one_line for c in cards)
+
+
+def test_parse_cards_drops_unknown_and_fills_missing():
+    from app.agent.summarize import parse_cards
+
+    lecture = make_lecture()
+    scope = lecture.concepts[:2]
+    raw = [
+        {"concept_id": "invented", "one_line": "Not a concept here."},
+        {"concept_id": scope[1].id, "one_line": "  Grows   a sorted prefix. ", "formula": "T(n) = O(n²)", "common_mistake": 7},
+        {"concept_id": scope[1].id, "one_line": "duplicate, ignored"},
+    ]
+    cards = parse_cards(raw, scope)
+    assert [c.concept_id for c in cards] == [scope[0].id, scope[1].id]
+    assert cards[0].one_line == scope[0].summary  # filled from the graph
+    assert cards[1].one_line == "Grows a sorted prefix."
+    assert cards[1].formula == "T(n) = O(n²)"
+    assert cards[1].common_mistake == ""  # not a string: dropped
+    assert parse_cards("not a list", scope)[1].one_line == scope[1].summary
+
+
+# ---------- answer colours and the summary screen ----------
+
+
+def test_answer_reports_correct_option_and_summary(store):
+    from app.output.summary import build_summary
+
+    lecture = make_lecture()
+    session, agent, q = start(store, lecture, ["merge_sort"])
+    item = session.issued[q.id]
+    wrong = "A" if item.type == "multiple_choice" and item.answer != "A" else ("B" if item.type == "multiple_choice" else "no idea")
+    r = agent.answer(q.id, wrong)
+    assert not r.correct
+    if item.type == "multiple_choice":
+        assert r.correct_option == item.answer
+    else:
+        assert r.model_answer
+
+    summary = build_summary(lecture, session)
+    assert summary.answered == 1 and summary.correct == 0
+    assert summary.scope_total == 1
+    ids = [c.concept_id for c in summary.concepts]
+    assert "merge_sort" in ids
+    picked = next(c for c in summary.concepts if c.concept_id == "merge_sort")
+    assert picked.in_scope and picked.p_after is not None and picked.p_after < picked.p_before
+    assert any(n.concept_id == "merge_sort" for n in summary.notes)
+
+
+def test_wrong_answer_focus_and_mistakes(store):
+    from app.output.summary import build_summary
+
+    lecture = make_lecture()
+    session, agent, q = start(store, lecture, ["quicksort"])
+
+    def wrong(qid):
+        item = session.issued[qid]
+        if item.type == "multiple_choice":
+            return next(o[0] for o in item.options if o[0] != item.answer)
+        return "no idea"
+
+    r = agent.answer(q.id, wrong(q.id))
+    assert r.next_action == "test_prerequisite"
+    assert r.focus is not None and r.focus.status == "checking"
+    assert r.focus.root == "merge_sort" and r.focus.symptom == "quicksort"
+    assert r.focus.path == ["merge_sort", "quicksort"]
+
+    summary = build_summary(lecture, session)
+    assert len(summary.mistakes) == 1
+    m = summary.mistakes[0]
+    assert m.number == 1 and m.concept_id == "quicksort" and m.your_answer and m.correct_answer
+    assert m.your_answer != m.correct_answer
+
+
+def test_prereq_path():
+    from app.agent.paths import prereq_path
+
+    lecture = make_lecture()
+    assert prereq_path(lecture.concepts, "insertion_sort", "quicksort") == ["insertion_sort", "merge_sort", "quicksort"]
+    assert prereq_path(lecture.concepts, "quicksort", "quicksort") == ["quicksort"]

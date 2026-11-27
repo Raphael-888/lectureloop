@@ -1,28 +1,26 @@
 "use client";
 
-// Page 1: upload slides, wait for processing, then go to the lecture overview.
+// Page 1: upload the slides. While the backend processes them, the same page shows the
+// progress screen (components/ProcessingView.tsx), then goes to the concept map.
 
-import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
+import ProcessingView from "@/components/ProcessingView";
 import * as api from "@/lib/api";
 import { MAX_UPLOAD_MB } from "@/lib/config";
 
-type Phase = "idle" | "uploading" | "processing" | "error";
+const HOW = [
+  { n: "01", icon: "⇪", title: "Upload", text: "Drop in the slides from one lecture." },
+  { n: "02", icon: "⋔", title: "Map concepts", text: "See every concept and what it builds on." },
+  { n: "04", icon: "◎", title: "Find the root cause", text: "Every mistake is traced back and re-taught.", key: true },
+  { n: "03", icon: "▢", title: "Review", text: "Pick the shaky ones and skim the key ideas." },
+];
 
 export default function UploadPage() {
-  const router = useRouter();
   const [file, setFile] = useState<File | null>(null);
-  const [phase, setPhase] = useState<Phase>("idle");
+  const [lectureId, setLectureId] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
-  const alive = useRef(true);
-
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
 
   function pick(f: File | undefined) {
     setError(null);
@@ -33,44 +31,49 @@ export default function UploadPage() {
     setFile(f);
   }
 
-  async function start(f: File | null) {
+  async function start() {
+    if (!file) return;
     setError(null);
-    setPhase("uploading");
+    setUploading(true);
     try {
-      const res = await api.uploadLecture(f);
-      setPhase("processing");
-      // poll until the backend has extracted the concepts (up to ~4 minutes with a real model)
-      for (let i = 0; i < 160 && alive.current; i++) {
-        const c = await api.getConcepts(res.lecture_id);
-        if (c.status === "ready") {
-          router.push(`/lecture/${encodeURIComponent(res.lecture_id)}`);
-          return;
-        }
-        if (c.status === "failed") throw new Error(c.error || "The lecture could not be processed. Try another PDF.");
-        await new Promise((r) => setTimeout(r, 1500));
-      }
-      if (alive.current) throw new Error("Processing is taking too long. Please try again.");
+      const res = await api.uploadLecture(file);
+      setLectureId(res.lecture_id);
     } catch (e) {
-      if (!alive.current) return;
       setError(api.errorMessage(e));
-      setPhase("error");
+    } finally {
+      setUploading(false);
     }
   }
 
-  const busy = phase === "uploading" || phase === "processing";
+  if (lectureId && file) {
+    return (
+      <ProcessingView
+        lectureId={lectureId}
+        fileName={file.name}
+        onFailed={(message) => {
+          setLectureId(null);
+          setError(message);
+        }}
+      />
+    );
+  }
+
+  const mb = file ? `${(file.size / 1024 / 1024).toFixed(1)} MB` : "";
 
   return (
-    <div className="narrow">
-      <div className="eyebrow">After the lecture</div>
-      <h1>Which parts didn&apos;t stick?</h1>
-      <p className="lead">
-        Upload the slides. LectureLoop maps the lecture into concepts, lets you pick the ones you&apos;re unsure
-        about, and quizzes you on exactly those, tracing every mistake back to the idea you&apos;re actually missing.
-      </p>
+    <div className="up-page">
+      <section className="up-left">
+        <div className="x-eyebrow">After the lecture</div>
+        <h1 className="up-title">
+          Which parts didn&apos;t <span className="x-hl">stick?</span>
+        </h1>
+        <p className="up-lead">
+          Upload today&apos;s slides. LectureLoop quizzes you on what you&apos;re unsure about — and traces every mistake back
+          to the idea you&apos;re actually missing.
+        </p>
 
-      <section className="card">
-        <label
-          className={`dropzone ${dragging ? "dragging" : ""} ${busy ? "disabled" : ""}`}
+        <div
+          className={`up-card ${dragging ? "dragging" : ""}`}
           onDragOver={(e) => {
             e.preventDefault();
             setDragging(true);
@@ -79,44 +82,63 @@ export default function UploadPage() {
           onDrop={(e) => {
             e.preventDefault();
             setDragging(false);
-            if (!busy) pick(e.dataTransfer.files[0]);
+            if (!uploading) pick(e.dataTransfer.files[0]);
           }}
         >
-          <input type="file" accept="application/pdf,.pdf" hidden disabled={busy} onChange={(e) => pick(e.target.files?.[0])} />
-          <span className="dropzone-icon">📄</span>
-          <strong>{file ? file.name : "Drop lecture slides here or click to choose"}</strong>
-          <span className="muted">{file ? `${(file.size / 1024 / 1024).toFixed(1)} MB` : `PDF only, up to ${MAX_UPLOAD_MB} MB`}</span>
-        </label>
-
-        <div className="row">
-          <button className="btn primary" disabled={!file || busy} onClick={() => start(file)}>
-            Upload and analyze
+          {file ? (
+            <div className="up-file">
+              <span className="up-file-icon" aria-hidden="true">
+                ▤
+              </span>
+              <div className="up-file-text">
+                <strong>{file.name}</strong>
+                <span>
+                  <b className="ok">✓ Ready</b> · {mb}
+                </span>
+              </div>
+              <label className="up-change">
+                Change
+                <input type="file" accept="application/pdf,.pdf" hidden disabled={uploading} onChange={(e) => pick(e.target.files?.[0])} />
+              </label>
+            </div>
+          ) : (
+            <label className="up-drop">
+              <input type="file" accept="application/pdf,.pdf" hidden onChange={(e) => pick(e.target.files?.[0])} />
+              <span className="up-file-icon" aria-hidden="true">
+                ▤
+              </span>
+              <strong>Drop lecture slides here or click to choose</strong>
+              <span>PDF only, up to {MAX_UPLOAD_MB} MB</span>
+            </label>
+          )}
+          <button type="button" className="x-btn yellow wide" disabled={!file || uploading} onClick={start}>
+            {uploading ? "Uploading…" : "Upload and analyze →"}
           </button>
         </div>
-
-        {busy && (
-          <p className="status">
-            <span className="spinner" />
-            {phase === "uploading" ? "Uploading…" : "Reading the slides and mapping concepts and prerequisites… this takes a moment."}
-          </p>
-        )}
-        {error && <p className="error">{error}</p>}
+        {error && <p className="x-error">{error}</p>}
       </section>
 
-      <div className="hint-stickies">
-        <div className="sticky-note s-yellow">
-          <b>1 · Concepts</b>
-          <span>the lecture bursts into its concepts, coloured by what you know</span>
+      <section className="up-how" aria-label="How it works">
+        <div className="x-eyebrow">How it works</div>
+        <div className="up-how-grid">
+          {HOW.map((h) => (
+            <div key={h.n} className={`up-step ${h.key ? "key" : ""}`}>
+              {h.key && <span className="up-key">Key step</span>}
+              <div className="up-step-top">
+                <span className="up-step-icon" aria-hidden="true">
+                  {h.icon}
+                </span>
+                <span className="up-step-n">{h.n}</span>
+              </div>
+              <strong>{h.title}</strong>
+              <span>{h.text}</span>
+            </div>
+          ))}
+          <span className="up-arrow a1" aria-hidden="true">→</span>
+          <span className="up-arrow a2" aria-hidden="true">↓</span>
+          <span className="up-arrow a3" aria-hidden="true">←</span>
         </div>
-        <div className="sticky-note s-pink">
-          <b>2 · Pick</b>
-          <span>click the ones you&apos;re unsure about and confirm</span>
-        </div>
-        <div className="sticky-note s-green">
-          <b>3 · Quiz</b>
-          <span>the tutor tests you, finds the root cause of each mistake and re-teaches it</span>
-        </div>
-      </div>
+      </section>
     </div>
   );
 }

@@ -31,9 +31,13 @@ import type {
   TraceEvent,
   TraceResponse,
   UploadResponse,
+  SessionSummary,
+  RootCauseFocus,
+  SummaryMistake,
 } from "../types";
 import {
   EXPLANATIONS,
+  MOCK_CARDS,
   MOCK_CONCEPTS,
   MOCK_LECTURE_TITLE,
   MOCK_PAGE_COUNT,
@@ -49,7 +53,7 @@ const LEARN = 0.1;
 const SLIP = 0.1;
 const GUESS: Record<BankItem["type"], number> = { multiple_choice: 0.25, short_answer: 0.05 };
 const MAX_ATTEMPTS = 4; // stop re-testing one concept after this many answers
-const PROCESSING_MS = 3000; // fake "parsing the PDF" time
+const PROCESSING_MS = 6000; // fake "parsing the PDF" time
 
 const byId = new Map(MOCK_CONCEPTS.map((c) => [c.id, c]));
 
@@ -117,6 +121,8 @@ interface SessionData {
   stack: string[]; // concepts waiting while we check one of their prerequisites
   trace: TraceEvent[];
   done: boolean;
+  startedAt: number;
+  roots: { symptom: string; root: string }[]; // root causes the tutor found
 }
 
 const lectures = new Map<string, number>(); // lecture id -> upload time
@@ -266,8 +272,30 @@ export async function getConcepts(lectureId: string): Promise<ConceptsResponse> 
         page_count: MOCK_PAGE_COUNT,
         overview: OVERVIEW,
         concepts: MOCK_CONCEPTS,
+        stage: "done",
+        timings: { parse_s: 0.9, extract_s: 3.9, render_s: 1.2 },
+        content_pages: MOCK_PAGE_COUNT - 3,
       }
-    : { lecture_id: lectureId, status: "processing", error: null, concepts: [] };
+    : mockProgress(lectureId, Date.now() - uploadedAt);
+}
+
+// The progress screen in mock mode: parse (first 15%), extract (to 80%), render (the rest).
+function mockProgress(lectureId: string, elapsed: number): ConceptsResponse {
+  const f = elapsed / PROCESSING_MS;
+  const stage = f < 0.15 ? "parse" : f < 0.8 ? "extract" : "render";
+  const timings: Record<string, number> = {};
+  if (stage !== "parse") timings.parse_s = Math.round(PROCESSING_MS * 0.15) / 1000;
+  if (stage === "render") timings.extract_s = Math.round(PROCESSING_MS * 0.65) / 1000;
+  return {
+    lecture_id: lectureId,
+    status: "processing",
+    error: null,
+    page_count: stage === "parse" ? 0 : MOCK_PAGE_COUNT,
+    content_pages: stage === "parse" ? 0 : MOCK_PAGE_COUNT - 3,
+    concepts: stage === "render" ? MOCK_CONCEPTS : [],
+    stage,
+    timings,
+  };
 }
 
 export async function getPages(lectureId: string, conceptIds: string[] = []): Promise<PagesResponse> {
@@ -306,6 +334,8 @@ export async function startSession(lectureId: string, conceptIds: string[]): Pro
     stack: [],
     trace: [],
     done: false,
+    startedAt: Date.now(),
+    roots: [],
   };
   sessions.set(s.id, s);
 
@@ -354,6 +384,10 @@ export async function getSession(sessionId: string): Promise<SessionState> {
     lecture_id: s.lectureId,
     concept_ids: s.targets.length ? s.targets : MOCK_CONCEPTS.map((c) => c.id),
     scope_summary: s.summary,
+    scope_cards: (s.targets.length ? s.targets : MOCK_CONCEPTS.map((c) => c.id)).map((id) => ({
+      concept_id: id,
+      ...(MOCK_CARDS[id] ?? { one_line: MOCK_CONCEPTS.find((c) => c.id === id)?.summary ?? "" }),
+    })),
     preferences: s.preferences,
     chat: s.chat,
     current_question: s.current,
@@ -453,6 +487,7 @@ export async function submitAnswer(sessionId: string, questionId: string, answer
   const explainRoot = (rootId: string, preface: string) => {
     const root = byId.get(rootId)!;
     const exp = EXPLANATIONS[rootId];
+    if (!s.roots.some((r) => r.root === rootId)) s.roots.push({ symptom: s.stack[0] ?? cid, root: rootId });
     feedback = `${preface}${exp.text}`;
     citation = { page: exp.page, quote: exp.quote };
     addTrace(
@@ -533,7 +568,27 @@ export async function submitAnswer(sessionId: string, questionId: string, answer
     next = r.questions;
   }
 
-  return { correct, concept_id: cid, feedback, citation, mastery: masteryList(s), next_action: action, next_questions: next };
+  let focus: RootCauseFocus | null = null;
+  if (action === "test_prerequisite" && next[0]) {
+    const root = next[0].concept_id;
+    const symptom = s.stack[0] ?? cid;
+    focus = { status: "checking", root, symptom, path: prereqPath(root, symptom), context: contextOf(s, root, symptom) };
+  } else if (action === "explain") {
+    const r = s.roots[s.roots.length - 1];
+    if (r) focus = { status: "found", root: r.root, symptom: r.symptom, path: prereqPath(r.root, r.symptom), context: contextOf(s, r.root, r.symptom) };
+  }
+
+  return {
+    correct,
+    concept_id: cid,
+    feedback,
+    citation,
+    focus,
+    correct_option: issued.item.type === "multiple_choice" ? issued.item.answer ?? null : null,
+    mastery: masteryList(s),
+    next_action: action,
+    next_questions: next,
+  };
 }
 
 export async function getTrace(sessionId: string, afterStep: number): Promise<TraceResponse> {
@@ -673,4 +728,110 @@ export async function finishSession(sessionId: string): Promise<SessionState> {
     addTrace(s, "finish", "The student ended the quiz early", `Stopped after ${s.answered} answers`);
   }
   return getSession(sessionId);
+}
+
+export async function getSummary(sessionId: string): Promise<SessionSummary> {
+  await sleep(300);
+  const s = sessionOr404(sessionId);
+  const scope = s.targets.length ? s.targets : MOCK_CONCEPTS.map((c) => c.id);
+  const reviewed = MOCK_CONCEPTS.filter((c) => inScope(s, c.id) || s.tested.has(c.id));
+  const label = (id: string) => masteryList(s).find((m) => m.concept_id === id)?.label ?? "untested";
+  const weak = reviewed
+    .filter((c) => s.everWrong.has(c.id) || (s.tested.has(c.id) && s.p[c.id] < MASTERED))
+    .sort((a, b) => (s.p[a.id] ?? 0) - (s.p[b.id] ?? 0));
+  const last = s.trace.length ? Date.parse(s.trace[s.trace.length - 1].time) : s.startedAt;
+  return {
+    session_id: s.id,
+    lecture_id: s.lectureId,
+    lecture_title: MOCK_LECTURE_TITLE,
+    done: s.done,
+    answered: s.answered,
+    correct: Object.values(s.answerLog).filter((a) => a.correct).length,
+    seconds: Math.max(0, Math.round((last - s.startedAt) / 1000)),
+    mastered: scope.filter((id) => (s.p[id] ?? 0) >= MASTERED).length,
+    scope_total: scope.length,
+    concepts: reviewed.map((c) => ({
+      concept_id: c.id,
+      name: c.name,
+      pages: c.pages,
+      p_before: PRIOR,
+      p_after: s.tested.has(c.id) ? Math.round(s.p[c.id] * 1000) / 1000 : null,
+      label: label(c.id),
+      in_scope: scope.includes(c.id),
+    })),
+    mistakes: mockMistakes(s),
+    root_causes: s.roots.map((r) => {
+      const exp = EXPLANATIONS[r.root];
+      return {
+        path: prereqPath(r.root, r.symptom),
+        context: contextOf(s, r.root, r.symptom),
+        symptom: r.symptom,
+        root: r.root,
+        hidden: r.symptom !== r.root,
+        fixed: (s.p[r.root] ?? 0) >= MASTERED,
+        explanation: exp?.text.split(/(?<=[.!?])\s+/).slice(0, 2).join(" ") ?? "",
+        pages: exp ? [exp.page] : [],
+      };
+    }),
+    notes: weak.slice(0, 4).map((c) => ({
+      concept_id: c.id,
+      text: MOCK_CARDS[c.id]?.common_mistake || c.summary || c.name,
+      page: c.pages[0],
+    })),
+  };
+}
+
+/** root -> ... -> symptom along prerequisite links (shortest), like backend/app/agent/paths.py */
+function prereqPath(root: string, symptom: string): string[] {
+  if (root === symptom) return [root];
+  const prev = new Map<string, string | null>([[root, null]]);
+  const queue = [root];
+  while (queue.length) {
+    const node = queue.shift()!;
+    if (node === symptom) {
+      const path = [node];
+      while (prev.get(path[path.length - 1])) path.push(prev.get(path[path.length - 1])!);
+      return path.reverse();
+    }
+    for (const c of MOCK_CONCEPTS) if (c.prerequisites.includes(node) && !prev.has(c.id)) {
+      prev.set(c.id, node);
+      queue.push(c.id);
+    }
+  }
+  return [root, symptom];
+}
+
+function contextOf(s: SessionData, root: string, symptom: string): string[] {
+  const path = prereqPath(root, symptom);
+  return (byId.get(root)?.prerequisites ?? []).filter((p) => s.tested.has(p) && !path.includes(p)).slice(0, 2);
+}
+
+function optionText(item: BankItem, letter?: string | null): string {
+  const o = (item.options ?? []).find((x) => letter && x.slice(0, 1).toUpperCase() === letter.toUpperCase());
+  return o ? o.replace(/^[A-Da-d][.)]\s*/, "") : letter ?? "";
+}
+
+function mockMistakes(s: SessionData): SummaryMistake[] {
+  const hiddenRoot = new Map(s.roots.filter((r) => r.root !== r.symptom).map((r) => [r.root, r.symptom]));
+  const tracedTo = new Map(s.roots.filter((r) => r.root !== r.symptom).map((r) => [r.symptom, r.root]));
+  const out: SummaryMistake[] = [];
+  Object.entries(s.answerLog).forEach(([qid, a], i) => {
+    const issued = s.issued.get(qid);
+    if (!issued || a.correct) return;
+    const { question, item } = issued;
+    const mc = item.type === "multiple_choice";
+    out.push({
+      number: i + 1,
+      question_id: qid,
+      concept_id: question.concept_id,
+      type: item.type,
+      prompt: question.prompt,
+      your_answer: mc ? optionText(item, a.answer.trim().slice(0, 1)) || a.answer : a.answer || "(blank)",
+      correct_answer: mc ? optionText(item, item.answer) : byId.get(question.concept_id)?.summary ?? "",
+      page: byId.get(question.concept_id)?.pages[0] ?? null,
+      root_of: hiddenRoot.get(question.concept_id) ?? null,
+      traced_to: tracedTo.get(question.concept_id) ?? null,
+    });
+  });
+  return out;
 }

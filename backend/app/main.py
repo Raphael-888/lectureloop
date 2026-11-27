@@ -17,12 +17,13 @@ from starlette.exceptions import HTTPException
 from app.agent.chat import chat as tutor_chat
 from app.agent.llm import Asker, LLMError, get_llm
 from app.agent.loop import Agent, _NoLLM, mastery_list
-from app.agent.summarize import summarize
+from app.agent.summarize import summarize_scope
 from app.config import get_settings
 from app.errors import ApiError
 from app.learner.review import review_scope
 from app.learner.bkt import label_for, params_for
 from app.models import (
+    SessionSummary,
     AnswerRequest,
     AnswerResponse,
     Bookmark,
@@ -47,6 +48,7 @@ from app.models import (
     UploadResponse,
 )
 from app.output.notes import build_notes, flashcards_csv
+from app.output.summary import build_summary
 from app.pipeline import page_image_dir, process_lecture
 from app.store import Store
 
@@ -144,6 +146,9 @@ def create_app(store: Store | None = None) -> FastAPI:
             title=lecture.title,
             page_count=len(lecture.pages),
             overview=lecture.overview if lecture.status == "ready" else "",
+            stage=lecture.stage if lecture.status != "ready" else "done",
+            timings=lecture.timings,
+            content_pages=sum(1 for p in lecture.pages if p.page_type == "content"),
         )
 
     @app.get("/api/lectures/{lecture_id}/pages", response_model=PagesResponse)
@@ -262,7 +267,7 @@ def create_app(store: Store | None = None) -> FastAPI:
             raise ApiError(422, "unknown_concept", str(e)) from e
         session = Session(id=f"s_{secrets.token_hex(12)}", lecture_id=lecture.id, targets=targets)
         scope = [c for c in lecture.concepts if c.id in targets] if targets else lecture.concepts
-        session.scope_summary = summarize(_asker(session), lecture, scope)
+        session.scope_summary, session.scope_cards = summarize_scope(_asker(session), lecture, scope)
         questions = Agent(app.state.store, lecture, session, get_settings()).start()
         app.state.store.save_session(session)
         return SessionResponse(session_id=session.id, questions=questions)
@@ -277,6 +282,7 @@ def create_app(store: Store | None = None) -> FastAPI:
             lecture_id=lecture.id,
             concept_ids=session.targets or [c.id for c in lecture.concepts],
             scope_summary=session.scope_summary,
+            scope_cards=session.scope_cards,
             preferences=session.preferences,
             chat=session.chat,
             current_question=current.public() if current else None,
@@ -355,6 +361,12 @@ def create_app(store: Store | None = None) -> FastAPI:
     def get_notes(session_id: str):
         session = session_or_404(session_id)
         return build_notes(lecture_or_404(session.lecture_id), session)
+
+    @app.get("/api/sessions/{session_id}/summary", response_model=SessionSummary)
+    def get_summary(session_id: str):
+        """The summary screen after "End" or the last question. Stored data only, no model call."""
+        session = session_or_404(session_id)
+        return build_summary(lecture_or_404(session.lecture_id), session)
 
     @app.get("/api/sessions/{session_id}/flashcards.csv")
     def get_flashcards_csv(session_id: str):

@@ -1,24 +1,19 @@
 "use client";
 
-// Page 4: the quiz. Back link top left, settings top right, a star on every question, Next,
-// the tutor as a floating box, and End (back to the main page). Agent trace stays collapsed.
+// Page 4: the quiz. Progress is counted in concepts mastered (the agent decides how many questions
+// it needs). After a wrong answer the root-cause card shows where the agent thinks the gap is; the
+// tutor chat on the right shows every tool call the agent made, inline. End quiz -> the summary.
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
-import FloatingChat from "@/components/FloatingChat";
 import QuestionCard from "@/components/QuestionCard";
+import QuizChat from "@/components/QuizChat";
 import QuizSettings from "@/components/QuizSettings";
-import TracePanel from "@/components/TracePanel";
+import RichText from "@/components/RichText";
+import RootCauseCard from "@/components/RootCauseCard";
 import * as api from "@/lib/api";
-import type { AnswerResponse, Concept, Mastery, PreferencesUpdate, Question, SessionState, TraceEvent } from "@/lib/types";
-
-const LABEL: Record<Mastery["label"], string> = {
-  mastered: "mastered",
-  confused: "getting there",
-  not_mastered: "needs work",
-  untested: "not yet",
-};
+import type { AnswerResponse, Concept, Mastery, MasteryLabel, PreferencesUpdate, Question, SessionState, TraceEvent } from "@/lib/types";
 
 export default function QuizPage() {
   const { sessionId } = useParams<{ sessionId: string }>();
@@ -34,15 +29,17 @@ export default function QuizPage() {
   const [done, setDone] = useState(false);
   const [starred, setStarred] = useState<Set<string>>(new Set());
   const [events, setEvents] = useState<TraceEvent[]>([]);
-  const [showTrace, setShowTrace] = useState(false);
   const [ending, setEnding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const loaded = useRef(false);
+
+  const summaryHref = `/session/${encodeURIComponent(sessionId)}/summary`;
 
   const nameOf = useMemo(() => {
     const names = new Map(concepts.map((c) => [c.id, c.name]));
     return (id: string) => names.get(id) ?? id;
   }, [concepts]);
+  const labelOf = (id: string): MasteryLabel => mastery[id]?.label ?? "untested";
 
   useEffect(() => {
     if (loaded.current) return;
@@ -50,11 +47,14 @@ export default function QuizPage() {
     (async () => {
       try {
         const s = await api.getSession(sessionId);
+        if (s.done) {
+          router.replace(summaryHref);
+          return;
+        }
         setState(s);
         setCurrent(s.current_question);
         setMastery(Object.fromEntries(s.mastery.map((m) => [m.concept_id, m])));
         setAnswered(s.answered);
-        setDone(s.done);
         const [c, b] = await Promise.all([api.getConcepts(s.lecture_id), api.getBookmarks(s.lecture_id)]);
         setConcepts(c.concepts);
         setStarred(new Set(b.items.map((i) => i.question.id)));
@@ -62,11 +62,11 @@ export default function QuizPage() {
         setError(api.errorMessage(e));
       }
     })();
-  }, [sessionId]);
+  }, [sessionId, router, summaryHref]);
 
-  // keep the (collapsed) agent trace up to date
+  // the agent's tool calls, for the timeline in the chat
   useEffect(() => {
-    if (!state) return;
+    if (!state || done) return;
     let lastStep = 0;
     let busy = false;
     let cancelled = false;
@@ -94,7 +94,7 @@ export default function QuizPage() {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [sessionId, state]);
+  }, [sessionId, state, done]);
 
   async function submit(answer: string) {
     if (!current) return;
@@ -117,7 +117,10 @@ export default function QuizPage() {
     const q = result.next_action === "done" ? null : result.next_questions[0] ?? null;
     setResult(null);
     setCurrent(q);
-    if (!q) setDone(true);
+    if (!q) {
+      setDone(true);
+      router.push(summaryHref);
+    }
   }
 
   async function star(questionId: string) {
@@ -140,31 +143,33 @@ export default function QuizPage() {
   }
 
   async function changePrefs(update: PreferencesUpdate) {
-  try {
-    const s = await api.setPreferences(sessionId, update);
-    setState(s);
-    if (!result) setCurrent(s.current_question);   // 还没作答时，换成新题型的题
-  } catch (e) {
-    setError(api.errorMessage(e));
+    try {
+      const s = await api.setPreferences(sessionId, update);
+      setState(s);
+      if (!result) setCurrent(s.current_question); // not answered yet: swap in a question of the new type
+    } catch (e) {
+      setError(api.errorMessage(e));
+    }
   }
-}
 
   async function end() {
     if (!state) return;
+    if (answered === 0 && !window.confirm("End the quiz without answering any questions?")) return;
     setEnding(true);
     try {
       await api.finishSession(sessionId);
-      router.push(`/lecture/${encodeURIComponent(state.lecture_id)}`);
+      setDone(true);
+      router.push(summaryHref);
     } catch (e) {
       setError(api.errorMessage(e));
       setEnding(false);
     }
   }
 
-  if (error && !state) return <p className="error narrow">{error}</p>;
+  if (error && !state) return <p className="x-error x-narrow">{error}</p>;
   if (!state) {
     return (
-      <p className="status narrow">
+      <p className="x-loading">
         <span className="spinner" /> Loading your quiz…
       </p>
     );
@@ -173,138 +178,106 @@ export default function QuizPage() {
   const scope = state.concept_ids;
   const scopeSet = new Set(scope);
   const masteredCount = scope.filter((id) => mastery[id]?.label === "mastered").length;
-  const nextConcept = result?.next_questions[0]?.concept_id;
-  const lectureHref = `/lecture/${encodeURIComponent(state.lecture_id)}`;
+  const number = answered + (result ? 0 : 1);
+  const nextQ = result?.next_questions[0];
+  const outside = current && !scopeSet.has(current.concept_id);
+
+  const nextLabel = !result
+    ? ""
+    : result.next_action === "done"
+      ? "See your summary →"
+      : result.next_action === "test_prerequisite" && nextQ
+        ? `Check ${nameOf(nextQ.concept_id)} →`
+        : result.next_action === "explain" && nextQ
+          ? `Try ${nameOf(nextQ.concept_id)} again →`
+          : "Next question →";
+
+  const verdict = result?.correct ? "Correct." : "Not quite.";
+  const feedback = (result?.feedback ?? "").replace(/^\s*(Correct|Not quite)[.!]?\s*/i, "");
 
   return (
-    <div className="page quiz-page">
-      <div className="page-head">
-        <div>
-          <Link href={`/session/${encodeURIComponent(sessionId)}`} className="backlink">
-            ← Back to the review
+    <div className="qz-layout">
+      <div className="qz-main">
+        <div className="qz-top">
+          <Link href={`/session/${encodeURIComponent(sessionId)}`} className="x-back">
+            ← Back to review
           </Link>
-          <h1>{scope.map(nameOf).join(" & ")}</h1>
-        </div>
-        <div className="row" style={{ marginTop: 0, alignItems: "center" }}>
-          <QuizSettings prefs={state.preferences} onChange={changePrefs} />
-          {!done && (
-            <button type="button" className="btn" disabled={ending} onClick={end}>
-              {ending ? "Ending…" : "End"}
+          <div className="qz-controls">
+            <QuizSettings prefs={state.preferences} onChange={changePrefs} />
+            <button type="button" className="qz-link" disabled={ending || done} onClick={end}>
+              {ending ? "Ending…" : "End quiz"}
             </button>
-          )}
+          </div>
         </div>
-      </div>
 
-      <div className="scope-row">
-        {scope.map((id) => {
-          const m = mastery[id];
-          const active = current?.concept_id === id;
-          return (
-            <span key={id} className={`tag light m-${m?.label ?? "untested"} ${active ? "active" : ""}`}>
-              {nameOf(id)} <span className="muted">· {LABEL[m?.label ?? "untested"]}</span>
-            </span>
-          );
-        })}
-        <span className="muted grow-right">
-          {answered} answered · {masteredCount}/{scope.length} mastered
-        </span>
-      </div>
-
-      {error && <p className="error">{error}</p>}
-
-      {current && (
-        <div className="question-head">
-          {!scopeSet.has(current.concept_id) && <span className="pill warn">Prerequisite check · outside your selection</span>}
-          <span className="pill">{current.type === "multiple_choice" ? "Multiple choice" : "Short answer"}</span>
-          <button
-            type="button"
-            className={`star ${starred.has(current.id) ? "on" : ""}`}
-            aria-pressed={starred.has(current.id)}
-            aria-label={starred.has(current.id) ? "Remove from saved questions" : "Save this question"}
-            title="Save this question to practise again"
-            onClick={() => star(current.id)}
-          >
-            {starred.has(current.id) ? "★ Saved" : "☆ Save"}
-          </button>
+        <div className="qz-progress">
+          <div className="qz-track">
+            <i style={{ width: `${scope.length ? (masteredCount / scope.length) * 100 : 0}%` }} />
+          </div>
+          <span>
+            <b>Question {number}</b> · {masteredCount} of {scope.length} concept{scope.length === 1 ? "" : "s"} mastered
+          </span>
         </div>
-      )}
 
-      {current && (
-        <QuestionCard
-          key={current.id}
-          question={current}
-          conceptName={nameOf(current.concept_id)}
-          locked={result !== null}
-          submitting={submitting}
-          onSubmit={submit}
-        />
-      )}
+        {error && <p className="x-error">{error}</p>}
 
-      {result && (
-        <section className={`card feedback ${result.correct ? "ok" : "bad"}`}>
-          <h3>{result.correct ? "✓ Correct" : "✗ Not quite"}</h3>
-          {result.next_action === "explain" && <div className="eyebrow">Explanation</div>}
-          <p>{result.feedback}</p>
-          {result.citation && (
-            <blockquote className="citation">
-              <strong>Slide p. {result.citation.page}</strong> “{result.citation.quote}”
-            </blockquote>
-          )}
-          <p className="hint">
-            {result.next_action === "test_prerequisite" &&
-              nextConcept &&
-              `Tracing the root cause: next we check a prerequisite, ${nameOf(nextConcept)}${scopeSet.has(nextConcept) ? "" : " (not in your selection, but it's where the gap may be)"}.`}
-            {result.next_action === "explain" && "Read the explanation, then try a new question on the same idea."}
-            {result.next_action === "next_question" &&
-              (nextConcept === result.concept_id ? "One more question to confirm you've got it." : nextConcept ? `Next up: ${nameOf(nextConcept)}.` : "")}
-            {result.next_action === "done" && "Every selected concept is covered."}
-          </p>
-          <div className="row" style={{ marginTop: 8 }}>
-            {!result.correct && current && !starred.has(current.id) && (
-              <button type="button" className="btn" onClick={() => star(current.id)}>
-                ☆ Save to practise again
+        {current ? (
+          <section className="qz-card">
+            <div className="qz-meta">
+              <span>
+                {nameOf(current.concept_id)} · {current.type === "multiple_choice" ? "Multiple choice" : "Short answer"}
+                {outside && <span className="qz-pre">prerequisite check</span>}
+              </span>
+              <button
+                type="button"
+                className={`qz-save ${starred.has(current.id) ? "on" : ""}`}
+                aria-pressed={starred.has(current.id)}
+                onClick={() => star(current.id)}
+                title="Save this question to practise again"
+              >
+                {starred.has(current.id) ? "★ Saved" : "☆ Save"}
               </button>
+            </div>
+
+            <QuestionCard
+              key={current.id}
+              question={current}
+              conceptName={nameOf(current.concept_id)}
+              locked={result !== null}
+              submitting={submitting}
+              onSubmit={submit}
+              result={result}
+            />
+
+            {result && (
+              <>
+                <p className={`qz-feedback ${result.correct ? "ok" : "bad"}`}>
+                  <b>{verdict}</b> <RichText text={feedback} />
+                </p>
+                {result.citation && (
+                  <p className="qz-from">
+                    From your slides <span className="x-pages">p. {result.citation.page}</span>
+                    {result.citation.quote && <span className="qz-quote"> · “{result.citation.quote}”</span>}
+                  </p>
+                )}
+                {result.focus ? (
+                  <RootCauseCard focus={result.focus} nameOf={nameOf} labelOf={labelOf} action={{ label: nextLabel, onClick: next }} />
+                ) : (
+                  <button type="button" className="x-btn yellow qz-next" onClick={next}>
+                    {nextLabel}
+                  </button>
+                )}
+              </>
             )}
-            <button className="btn primary" onClick={next}>
-              {result.next_action === "done" ? "Finish" : "Next →"}
-            </button>
-          </div>
-        </section>
-      )}
-
-      {done && !result && (
-        <section className="card done">
-          <h2>🎉 Done</h2>
-          <p>
-            You mastered {masteredCount} of {scope.length} selected concept{scope.length === 1 ? "" : "s"}. The concept map is
-            updated with what you know now.
+          </section>
+        ) : (
+          <p className="x-loading">
+            <span className="spinner" /> {done ? "Building your summary…" : "Preparing your question…"}
           </p>
-          <div className="row center">
-            <Link className="btn primary" href={lectureHref}>
-              Back to all concepts →
-            </Link>
-            <Link className="btn" href={`/session/${encodeURIComponent(sessionId)}/notes`}>
-              Notes &amp; flashcards
-            </Link>
-          </div>
-        </section>
-      )}
+        )}
+      </div>
 
-      {!current && !done && !result && (
-        <p className="status">
-          <span className="spinner" /> Preparing your question…
-        </p>
-      )}
-
-      <section className="card trace-wrap">
-        <button type="button" className="disclosure" onClick={() => setShowTrace((v) => !v)} aria-expanded={showTrace}>
-          <span>{showTrace ? "▾" : "▸"} Agent reasoning</span>
-          <span className="muted">{events.length} steps</span>
-        </button>
-        {showTrace && <TracePanel events={events} />}
-      </section>
-
-      <FloatingChat messages={state.chat} onSend={send} />
+      <QuizChat messages={state.chat} events={events} live={!done} onSend={send} />
     </div>
   );
 }

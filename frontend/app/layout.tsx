@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import "./globals.css";
-import { USE_MOCK } from "@/lib/config";
+import "./redesign.css";
+import SiteHeader from "@/components/SiteHeader";
 
 export const metadata: Metadata = {
   title: "LectureLoop",
@@ -11,12 +11,17 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
+      <head>
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="" />
+        {/* eslint-disable-next-line @next/next/no-page-custom-font -- one font for the whole app */}
+        <link
+          rel="stylesheet"
+          href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700&display=swap"
+        />
+      </head>
       <body>
-        <header className="hud">
-          <Link href="/" className="hud-brand" title="Review what you're unsure about. Find the root cause, not just the wrong answer.">
-            <span className="brand-mark">↻</span> LectureLoop
-          </Link>
-        </header>
+        <SiteHeader />
         <main>{children}</main>
       </body>
     </html>

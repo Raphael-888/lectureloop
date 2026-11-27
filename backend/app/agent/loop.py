@@ -17,6 +17,7 @@ from app.agent import planner
 from app.agent.explain import explain
 from app.agent.grading import grade
 from app.agent.llm import LLM, Asker, LLMError, get_llm
+from app.agent.paths import context_of, prereq_path
 from app.agent.policy import EXPLAIN, FINISH, QUIZ, TRACE, Policy, Turn, pct
 from app.agent.quiz import pick
 from app.agent.search import search_pages
@@ -24,7 +25,16 @@ from app.config import Settings
 from app.errors import ApiError
 from app.learner.bkt import bkt_update, label_for, params_for
 from app.learner.root_cause import next_prerequisite
-from app.models import AnswerResponse, Lecture, Mastery, Question, QuestionItem, RootCause, Session
+from app.models import (
+    AnswerResponse,
+    Lecture,
+    Mastery,
+    Question,
+    QuestionItem,
+    RootCause,
+    RootCauseFocus,
+    Session,
+)
 from app.store import Store
 
 KIND = {"multiple_choice": "multiple-choice", "short_answer": "short-answer"}
@@ -160,6 +170,9 @@ class Agent:
             correct=correct,
             concept_id=cid,
             feedback=self._feedback(item, correct, graded_feedback, turn, action),
+            correct_option=item.answer if item.type == "multiple_choice" else None,
+            model_answer=item.reference or None if item.type == "short_answer" else None,
+            focus=self._focus(action, turn, next_item),
             citation=explanation.citation if explanation else None,
             mastery=mastery_list(self.lecture, s),
             next_action=action,
@@ -296,6 +309,21 @@ class Agent:
         reviewed = [c.id for c in self.lecture.concepts if self.policy.in_scope(c.id) or c.id in s.p]
         weak = [cid for cid in reviewed if cid in s.wrong or not self.policy.mastered(cid)]
         s.add_trace("export_flashcards", reason, f"Notes and flashcards ready ({len(weak)} weak concepts)")
+
+    def _focus(self, action: str, turn: Turn, next_item: QuestionItem | None) -> RootCauseFocus | None:
+        """The root-cause card: a prerequisite about to be checked, or the gap that was found."""
+        s = self.session
+        if action == "test_prerequisite" and next_item is not None:
+            status, root = "checking", next_item.concept_id
+            symptom = s.stack[0] if s.stack else turn.concept_id
+        elif action == "explain" and turn.explained:
+            status, root = "found", turn.explained
+            symptom = next((r.symptom for r in s.root_causes if r.root == root), s.stack[0] if s.stack else root)
+        else:
+            return None
+        path = prereq_path(self.lecture.concepts, root, symptom)
+        context = context_of(self.lecture.concepts, root, set(s.p), path)
+        return RootCauseFocus(status=status, root=root, symptom=symptom, path=path, context=context)
 
     # ---------- feedback text ----------
 

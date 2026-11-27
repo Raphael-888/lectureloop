@@ -14,6 +14,7 @@ import type {
   PreferencesUpdate,
   SessionResponse,
   SessionState,
+  SessionSummary,
   TraceResponse,
   UploadResponse,
 } from "./types";
@@ -175,6 +176,12 @@ export function getTrace(sessionId: string, afterStep: number): Promise<TraceRes
 export function getNotes(sessionId: string): Promise<NotesResponse> {
   if (USE_MOCK) return mock.getNotes(sessionId);
   return request<NotesResponse>(`/sessions/${enc(sessionId)}/notes`);
+}
+
+// 6b. The session summary screen (after "End" or the last question).
+export function getSummary(sessionId: string): Promise<SessionSummary> {
+  if (USE_MOCK) return mock.getSummary(sessionId);
+  return request<SessionSummary>(`/sessions/${enc(sessionId)}/summary`);
 }
 
 // Returns a URL the browser can download the Anki CSV from.

@@ -137,7 +137,7 @@ about a prerequisite *outside* the selection when the student gets a selected co
 that is usually where the gap is; the trace says "outside the selection" and the UI shows it as a
 prerequisite check. Mastery (`mastery` in every answer) is still reported for every concept.
 
-Starting a session also writes `scope_summary` (section 3b) with one model call, so this request
+Starting a session also writes `scope_summary` and `scope_cards` (section 3b) with one model call, so this request
 takes a few seconds with a real model.
 
 Errors: `404 lecture_not_found`, `409 lecture_not_ready`, `422 unknown_concept`.
@@ -150,6 +150,12 @@ Errors: `404 lecture_not_found`, `409 lecture_not_ready`, `422 unknown_concept`.
 { "session_id": "s_8fd2...", "lecture_id": "l_2956...",
   "concept_ids": ["cost_surface_convexity", "gradient_descent"],
   "scope_summary": "markdown: one paragraph + one bullet per selected concept",
+  "scope_cards": [   // one per concept in concept_ids, same order; never missing a concept
+    { "concept_id": "cost_surface_convexity",
+      "one_line": "Over the weights, the squared-loss cost is a single **convex bowl** (p. 15).",
+      "formula": "J(w₁, w₀) = (1/N) Σᵢ (w₁xᵢ + w₀ − tᵢ)²",   // plain Unicode math; "" if none
+      "common_mistake": "Reading each point on the surface as a data point. Each point is **one candidate line**." }  // "" if none
+  ],
   "preferences": { "question_type": null, "difficulty": "same" },
   "chat": [ { "role": "student", "text": "...", "time": "..." }, { "role": "tutor", "text": "...", "time": "..." } ],
   "current_question": { /* Question */ },   // null once the session is done
@@ -157,7 +163,9 @@ Errors: `404 lecture_not_found`, `409 lecture_not_ready`, `422 unknown_concept`.
   "answered": 3, "done": false }
 ```
 
-The pick-concepts page shows `scope_summary` and the chat; the quiz page loads
+The review page shows one card per concept from `scope_cards` (text may contain `**bold**` and
+`p. N` / `pp. N–M` page references, which the page turns into links to the slides) and the chat;
+`scope_summary` is kept for older clients; the quiz page loads
 `current_question` from here, so a page refresh never loses the question.
 
 ## 3d. Quiz settings (the type picker on the quiz page) and ending early
@@ -309,3 +317,29 @@ final mastery, lecture processing times, and model usage per tool. D uses this f
 - **Polling, not streaming**: the frontend polls concepts and trace. Streaming is first on the cut list.
 - **BKT parameters**: fixed defaults per question type (`params_for`), not per concept.
 - **Storage**: SQLite file for the MVP (`app/store.py`); PostgreSQL + pgvector is future work.
+
+## Additions (Nov 26 redesign)
+
+**Processing progress** — `GET /api/lectures/{id}/concepts` also returns, while `status` is
+`processing`: `stage` (`parse` → `extract` → `render` → `done`), `timings` (seconds per finished
+stage: `parse_s`, `extract_s`, `render_s`) and `content_pages` (slides with readable text).
+`page_count` and `concepts` fill in as their stage finishes. The upload page's progress screen polls this.
+
+**Answer colours and the root-cause card** — `POST /api/answers` also returns:
+
+```json
+{ "correct_option": "A",            // multiple choice only: the right letter
+  "model_answer": "...",            // short answer only: the reference answer
+  "focus": {                        // only when next_action is test_prerequisite or explain
+    "status": "checking",           // checking = this prerequisite is tested next; found = the gap, re-taught now
+    "root": "regression_cost_function", "symptom": "cost_surface_convexity",
+    "path": ["regression_cost_function", "cost_surface_convexity"],   // root -> ... -> symptom
+    "context": ["linear_regression_1d"] } }                           // root's own prerequisites already tested
+```
+
+**Session summary** — `GET /api/sessions/{id}/summary` (stored data only, no model call):
+`answered`, `correct`, `seconds`, `mastered` / `scope_total`, `concepts` (p_before → p_after, label,
+`in_scope`), `root_causes` (symptom, root, `hidden`, `fixed`, explanation, pages, `path`, `context`),
+`notes` (one short "remember" line per weak concept) and `mistakes` (every question answered wrong:
+number, prompt, your_answer, correct_answer, concept, page, `root_of` / `traced_to`).
+The page `/session/{id}/mistakes` prints the mistakes (the "Download my mistakes (PDF)" button).
